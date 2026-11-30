@@ -169,22 +169,41 @@ public final class WayfinderMod implements ModInitializer {
         }
 
         int radius = targetLevel.dimension() == Level.NETHER ? 1800 : 6500;
-        for (int attempt = 0; attempt < 64; attempt++) {
+        // Nether terrain is mostly solid, so 64 random Y samples frequently miss every air pocket.
+        // More X/Z samples plus a downward column scan finds actual walkable floors instead.
+        int maxAttempts = targetLevel.dimension() == Level.NETHER ? 256 : 192;
+        for (int attempt = 0; attempt < maxAttempts; attempt++) {
             int x = centerX + ThreadLocalRandom.current().nextInt(-radius, radius + 1);
             int z = centerZ + ThreadLocalRandom.current().nextInt(-radius, radius + 1);
             var border = targetLevel.getWorldBorder();
             x = (int) Math.max(border.getMinX() + 2, Math.min(border.getMaxX() - 2, x));
             z = (int) Math.max(border.getMinZ() + 2, Math.min(border.getMaxZ() - 2, z));
 
-            // Loading/generating the selected chunk is intentional: an RTP destination must exist before checking it.
+            // Load each sampled chunk before reading its terrain.
             targetLevel.getChunk(x >> 4, z >> 4);
             int y;
             if (targetLevel.dimension() == Level.NETHER) {
-                // Nether heightmaps often pick the roof; sample the interior and validate the blocks around it.
-                int upperY = Math.min(targetLevel.getMaxY() - 3, 116);
-                int lowerY = Math.max(targetLevel.getMinY() + 4, 32);
-                if (upperY <= lowerY) continue;
-                y = ThreadLocalRandom.current().nextInt(lowerY, upperY + 1);
+                // Stay below the bedrock roof and scan down to find the first safe floor.
+                int upperY = Math.min(targetLevel.getMaxY() - 3, 120);
+                int lowerY = Math.max(targetLevel.getMinY() + 2, 32);
+                y = -1;
+                for (int candidateY = upperY; candidateY >= lowerY; candidateY--) {
+                    BlockPos candidateFeet = new BlockPos(x, candidateY, z);
+                    BlockPos candidateHead = candidateFeet.above();
+                    BlockPos candidateFloor = candidateFeet.below();
+                    BlockState floorState = targetLevel.getBlockState(candidateFloor);
+                    BlockState feetState = targetLevel.getBlockState(candidateFeet);
+                    BlockState headState = targetLevel.getBlockState(candidateHead);
+                    if (floorState.getFluidState().isEmpty()
+                            && !floorState.getCollisionShape(targetLevel, candidateFloor).isEmpty()
+                            && feetState.isAir() && headState.isAir()
+                            && feetState.getFluidState().isEmpty() && headState.getFluidState().isEmpty()
+                            && !isDangerousLandingBlock(floorState)) {
+                        y = candidateY;
+                        break;
+                    }
+                }
+                if (y < 0) continue;
             } else {
                 y = targetLevel.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z);
             }
@@ -198,10 +217,7 @@ public final class WayfinderMod implements ModInitializer {
             BlockState feetState = targetLevel.getBlockState(feet);
             BlockState headState = targetLevel.getBlockState(head);
             if (!floor.getFluidState().isEmpty() || floor.getCollisionShape(targetLevel, floorPos).isEmpty()) continue;
-            if (floor.is(Blocks.CACTUS) || floor.is(Blocks.MAGMA_BLOCK) || floor.is(Blocks.CAMPFIRE)
-                    || floor.is(Blocks.SOUL_CAMPFIRE) || floor.is(Blocks.FIRE) || floor.is(Blocks.SOUL_FIRE)
-                    || floor.is(Blocks.WITHER_ROSE) || floor.is(Blocks.SWEET_BERRY_BUSH)
-                    || floor.is(Blocks.POWDER_SNOW)) continue;
+            if (isDangerousLandingBlock(floor)) continue;
             if (!feetState.isAir() || !headState.isAir()) continue;
             if (!feetState.getFluidState().isEmpty() || !headState.getFluidState().isEmpty()) continue;
 
@@ -214,8 +230,15 @@ public final class WayfinderMod implements ModInitializer {
             }
         }
 
-        source.sendFailure(Component.literal("Could not find a safe landing spot after 64 attempts. Try another dimension or run /rtp again."));
+        source.sendFailure(Component.literal("Could not find a safe landing spot after " + maxAttempts + " attempts. Try /rtp again."));
         return 0;
+    }
+
+    private static boolean isDangerousLandingBlock(BlockState floor) {
+        return floor.is(Blocks.CACTUS) || floor.is(Blocks.MAGMA_BLOCK) || floor.is(Blocks.CAMPFIRE)
+                || floor.is(Blocks.SOUL_CAMPFIRE) || floor.is(Blocks.FIRE) || floor.is(Blocks.SOUL_FIRE)
+                || floor.is(Blocks.WITHER_ROSE) || floor.is(Blocks.SWEET_BERRY_BUSH)
+                || floor.is(Blocks.POWDER_SNOW);
     }
 
     private static int setHome(CommandSourceStack source, String name) {
