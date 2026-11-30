@@ -429,10 +429,18 @@ public final class WayfinderMod implements ModInitializer {
 
     private static ResourceKey<Level> parseDimensionKey(String value) {
         try {
-            String input = value.trim();
+            String input = value.trim().toLowerCase(java.util.Locale.ROOT);
+            if (input.indexOf(':') < 0) {
+                input = switch (input) {
+                    case "overworld" -> "minecraft:overworld";
+                    case "nether" -> "minecraft:the_nether";
+                    case "end" -> "minecraft:the_end";
+                    default -> "minecraft:" + input;
+                };
+            }
             int colon = input.indexOf(':');
-            String namespace = colon >= 0 ? input.substring(0, colon) : "minecraft";
-            String path = colon >= 0 ? input.substring(colon + 1) : input;
+            String namespace = input.substring(0, colon);
+            String path = input.substring(colon + 1);
             if (namespace.isBlank() || path.isBlank()) return null;
             Identifier id = Identifier.fromNamespaceAndPath(namespace, path);
             return ResourceKey.create(Registries.DIMENSION, id);
